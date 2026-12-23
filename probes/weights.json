@@ -1,0 +1,66 @@
+[
+  {
+    "model_id": "mel-kim-fp16",
+    "role": "vocals",
+    "filename": "mel-roformer.fp16.onnx",
+    "sha256": "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef",
+    "size_bytes": 464050097,
+    "urls": [
+      "https://hf-mirror.com/phuongnse/mel-roformer-kim-onnx/resolve/main/mel-roformer.fp16.onnx",
+      "https://huggingface.co/phuongnse/mel-roformer-kim-onnx/resolve/main/mel-roformer.fp16.onnx"
+    ],
+    "license": "MIT",
+    "version": "1"
+  },
+  {
+    "model_id": "uvr-voc-ft",
+    "role": "vocals",
+    "filename": "mdx.onnx",
+    "sha256": "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111",
+    "size_bytes": 66762490,
+    "urls": [
+      "https://hf-mirror.com/LeeAeron/uvr_mdx-net/resolve/main/UVR-MDX-NET-Voc_FT.onnx",
+      "https://huggingface.co/LeeAeron/uvr_mdx-net/resolve/main/UVR-MDX-NET-Voc_FT.onnx"
+    ],
+    "license": "Mirror declares MIT; upstream weight grant unconfirmed (credit UVR, Anjok07, aufr33)",
+    "version": "1"
+  },
+  {
+    "model_id": "small-en-q5_1",
+    "role": "asr",
+    "filename": "ggml-small.en-q5_1.bin",
+    "sha256": "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
+    "size_bytes": 190098681,
+    "urls": [
+      "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin"
+    ],
+    "license": "MIT",
+    "version": "1"
+  },
+  {
+    "model_id": "crepe-tiny",
+    "role": "pitch",
+    "filename": "crepe-tiny.onnx",
+    "sha256": "135d1eed1756c02290ba6f9c084c7b78bf9386f0739ae9f9bd900ea39856e96a",
+    "size_bytes": 1967100,
+    "urls": [
+      "https://hf-mirror.com/Scicom-intl/crepe-onnx/resolve/main/crepe-tiny.onnx",
+      "https://huggingface.co/Scicom-intl/crepe-onnx/resolve/main/crepe-tiny.onnx"
+    ],
+    "license": "MIT",
+    "version": "1"
+  },
+  {
+    "model_id": "swift-f0-0.3.0",
+    "role": "pitch",
+    "filename": "swift.onnx",
+    "sha256": "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22",
+    "size_bytes": 135090,
+    "urls": [
+      "https://raw.githubusercontent.com/lars76/swift-f0/v0.3.0/swift_f0/model.onnx"
+    ],
+    "license": "MIT",
+    "version": "0.3.0"
+  }
+]
