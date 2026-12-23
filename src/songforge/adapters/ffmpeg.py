@@ -14,8 +14,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Thread
 
-import mutagen
-
 from songforge.domain.models import AudioProbeInfo, SongMetadata
 from songforge.domain.shengyu import (
     SHENGYU_MAX_DURATION_DIFF_SEC,
@@ -182,22 +180,22 @@ def _decoded_seconds(tools: Tools, path: Path, rate: int) -> float:
     return _bounded_io(command, count, _DECODE_TIMEOUT, stderr=subprocess.DEVNULL)
 
 
-def _metadata(path: Path, duration: float, raw: dict) -> SongMetadata:
-    try:
-        media = mutagen.File(path, easy=True)
-        tags = media.tags if media is not None and media.tags else {}
-    except (OSError, mutagen.MutagenError, ValueError):
-        tags = {}
-
-    def tag(key):
-        value = tags.get(key) or raw.get(key, "")
-        return str(value[0] if isinstance(value, list) and value else value).strip()
+def _metadata(path: Path, duration: float, *tag_maps: dict[str, object]) -> SongMetadata:
+    tags: dict[str, str] = {}
+    for raw in tag_maps:
+        if not isinstance(raw, dict):
+            continue
+        for key, value in raw.items():
+            norm = str(key).strip().casefold()
+            text = str(value[0] if isinstance(value, list) and value else value).strip()
+            if norm and text and norm not in tags:
+                tags[norm] = text
 
     artist, sep, title = path.stem.partition(" - ")
     return SongMetadata(
-        tag("artist") or (artist if sep else ""),
-        tag("title") or (title if sep else artist),
-        tag("album"),
+        tags.get("artist") or (artist if sep else ""),
+        tags.get("title") or (title if sep else artist),
+        tags.get("album", ""),
         duration,
         path.name,
     )
@@ -218,7 +216,7 @@ def probe_audio(path: str | Path, *, tools: Tools | None = None) -> ProbedAudio:
                 "-select_streams",
                 "a:0",
                 "-show_entries",
-                "stream=codec_name,sample_rate,channels:format=format_name:format_tags=artist,title,album",
+                "stream=codec_name,sample_rate,channels:stream_tags:format=format_name:format_tags",
                 "-of",
                 "json",
                 source,
@@ -244,7 +242,7 @@ def probe_audio(path: str | Path, *, tools: Tools | None = None) -> ProbedAudio:
         channels,
         duration,
         source.stat().st_size,
-        _metadata(source, duration, fmt.get("tags", {})),
+        _metadata(source, duration, fmt.get("tags", {}), stream.get("tags", {})),
     )
 
 

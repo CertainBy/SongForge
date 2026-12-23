@@ -25,6 +25,35 @@ def test_portable_distribution_rejects_model_cache_and_bundled_voc_ft(tmp_path):
         check(tmp_path)
 
 
+def test_portable_distribution_rejects_gpl_modules_and_missing_notices(tmp_path):
+    builder = Path(__file__).resolve().parents[2] / "packaging" / "build_portable.py"
+    check = runpy.run_path(str(builder))["check_license_distribution"]
+
+    (tmp_path / "THIRD_PARTY_LICENSES.md").write_text("ok", encoding="utf8")
+    (tmp_path / "Runtime" / "ffmpeg" / "bin").mkdir(parents=True)
+    (tmp_path / "Runtime" / "ffmpeg" / "bin" / "LICENSE.txt").write_text("lgpl", encoding="utf8")
+    (tmp_path / "LICENSES").mkdir()
+    (tmp_path / "LICENSES" / "LGPL-3.0.txt").write_text("lgpl3", encoding="utf8")
+    with pytest.raises(RuntimeError, match="GPL-3.0.txt"):
+        check(tmp_path)
+
+    (tmp_path / "LICENSES" / "GPL-3.0.txt").write_text("gpl3", encoding="utf8")
+    check(tmp_path)
+
+    vk = tmp_path / "_internal" / "PySide6" / "Qt6VirtualKeyboard.dll"
+    vk.parent.mkdir(parents=True)
+    vk.write_bytes(b"dll")
+    with pytest.raises(RuntimeError, match="GPL-only Qt"):
+        check(tmp_path)
+    vk.unlink()
+
+    mutagen_pkg = tmp_path / "_internal" / "mutagen" / "__init__.py"
+    mutagen_pkg.parent.mkdir(parents=True)
+    mutagen_pkg.write_text("", encoding="utf8")
+    with pytest.raises(RuntimeError, match="mutagen"):
+        check(tmp_path)
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 def test_whisper_command_keeps_paths_and_uses_correct_entry(monkeypatch, tmp_path, frozen):
     helper = tmp_path / "绿色 目录" / "SongForgeWorker.exe"

@@ -11,6 +11,7 @@ Produces ``dist/SongForge/`` containing:
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import shutil
 import subprocess
 import sys
@@ -25,9 +26,37 @@ from songforge.domain.workspace import PortableWorkspace
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "packaging" / "songforge.spec"
+PACKAGING_LICENSES = ROOT / "packaging" / "licenses"
 FFMPEG_LGPL_URL = (
     "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
     "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"
+)
+BUNDLED_PYTHON_PACKAGES = (
+    "anyio",
+    "certifi",
+    "cffi",
+    "colorama",
+    "flatbuffers",
+    "h11",
+    "httpcore",
+    "httpx",
+    "idna",
+    "mpmath",
+    "numpy",
+    "packaging",
+    "protobuf",
+    "pycparser",
+    "scipy",
+    "soundfile",
+    "sympy",
+    "typing_extensions",
+)
+DISALLOWED_GPL_QT_PREFIXES = (
+    "qt6virtualkeyboard",
+    "qtvirtualkeyboard",
+    "qt6webengine",
+    "qt6charts",
+    "qt6datavisualization",
 )
 
 
@@ -43,6 +72,86 @@ def check_model_distribution(bundle_dir: Path) -> None:
             path.stat().st_size == MDX.size_bytes and verify_model(path, MDX)
         ):
             raise RuntimeError("MDX Voc FT 权重仅支持按需获取，禁止随便携包分发")
+
+
+def check_license_distribution(bundle_dir: Path) -> None:
+    """Ensure GPL-only modules are absent and required third-party notices exist."""
+    for path in bundle_dir.rglob("*"):
+        rel_parts = tuple(part.casefold() for part in path.relative_to(bundle_dir).parts)
+        if any(part == "mutagen" or part.startswith("mutagen-") for part in rel_parts):
+            raise RuntimeError(f"检测到 GPL 组件 mutagen，禁止打入便携包：{path.name}")
+        if path.is_file():
+            lower_name = path.name.casefold()
+            if lower_name.startswith(DISALLOWED_GPL_QT_PREFIXES):
+                raise RuntimeError(f"检测到 GPL-only Qt 组件，禁止打入便携包：{path.name}")
+
+    required_notices = (
+        bundle_dir / "THIRD_PARTY_LICENSES.md",
+        bundle_dir / "Runtime" / "ffmpeg" / "bin" / "LICENSE.txt",
+        bundle_dir / "LICENSES" / "LGPL-3.0.txt",
+        bundle_dir / "LICENSES" / "GPL-3.0.txt",
+    )
+    missing = [str(p.relative_to(bundle_dir)) for p in required_notices if not p.is_file()]
+    if missing:
+        raise RuntimeError(f"发布包缺少必要第三方许可文本：{missing}")
+
+
+def install_third_party_licenses(bundle_dir: Path) -> None:
+    """Collect third-party license texts into ``LICENSES/`` inside the portable bundle."""
+    licenses_dir = bundle_dir / "LICENSES"
+    licenses_dir.mkdir(parents=True, exist_ok=True)
+
+    for name in ("LGPL-3.0.txt", "GPL-3.0.txt"):
+        src = PACKAGING_LICENSES / name
+        if not src.is_file():
+            raise RuntimeError(f"缺少打包许可文件：{src}")
+        shutil.copy2(src, licenses_dir / name)
+
+    python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if python_license.is_file():
+        shutil.copy2(python_license, licenses_dir / "Python-3.12-LICENSE.txt")
+
+    internal = bundle_dir / "_internal"
+    libsndfile_copying = internal / "_soundfile_data" / "COPYING"
+    if not libsndfile_copying.is_file():
+        libsndfile_copying = (
+            Path(sys.prefix) / "Lib" / "site-packages" / "_soundfile_data" / "COPYING"
+        )
+    if libsndfile_copying.is_file():
+        shutil.copy2(libsndfile_copying, licenses_dir / "libsndfile-LGPL-2.1-COPYING.txt")
+
+    ort_root = Path(sys.prefix) / "Lib" / "site-packages" / "onnxruntime"
+    for src_name, dst_name in (
+        ("LICENSE", "onnxruntime-LICENSE.txt"),
+        ("ThirdPartyNotices.txt", "onnxruntime-ThirdPartyNotices.txt"),
+    ):
+        src = ort_root / src_name
+        if src.is_file():
+            shutil.copy2(src, licenses_dir / dst_name)
+
+    py_dir = licenses_dir / "python"
+    py_dir.mkdir(parents=True, exist_ok=True)
+    for pkg_name in BUNDLED_PYTHON_PACKAGES:
+        try:
+            dist = importlib.metadata.distribution(pkg_name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        files = dist.files or []
+        copied = 0
+        for rel in files:
+            rel_str = str(rel).replace("\\", "/")
+            if ".dist-info/" not in rel_str:
+                continue
+            low = rel.name.casefold()
+            if not any(tok in low for tok in ("licen", "copying", "notice")):
+                continue
+            src = Path(dist.locate_file(rel))
+            if not src.is_file():
+                continue
+            suffix = "" if copied == 0 else f"-{copied}"
+            dest = py_dir / f"{pkg_name}{suffix}-{rel.name}"
+            shutil.copy2(src, dest)
+            copied += 1
 
 
 def _download_ffmpeg_lgpl(cache_zip: Path, *, proxy: str | None = None) -> Path:
@@ -156,14 +265,16 @@ def build_portable(
     )
     install_lgpl_ffmpeg(archive, bundle_dir / "Runtime" / "ffmpeg" / "bin")
 
-    # Initialize clean portable folders & copy documentation
+    # Initialize clean portable folders & copy documentation + license texts
     PortableWorkspace(bundle_dir).ensure_directories()
     for doc_name in ("README.md", "THIRD_PARTY_LICENSES.md"):
         src = ROOT / doc_name
         if src.is_file():
             shutil.copy2(src, bundle_dir / doc_name)
+    install_third_party_licenses(bundle_dir)
 
     check_model_distribution(bundle_dir)
+    check_license_distribution(bundle_dir)
     total_bytes = sum(p.stat().st_size for p in bundle_dir.rglob("*") if p.is_file())
     print(
         f"[packaging] Portable directory ready: {bundle_dir} "

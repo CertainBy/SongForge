@@ -54,7 +54,9 @@ EXCLUDES = [
     "PySide6.QtSpatialAudio",
     "PySide6.QtStateMachine",
     "PySide6.QtTextToSpeech",
+    "PySide6.QtMultimediaWidgets",
     "PySide6.QtVirtualKeyboard",
+    "mutagen",
     "tkinter",
     "pytest",
     "ruff",
@@ -62,7 +64,7 @@ EXCLUDES = [
 
 hidden_imports = (
     collect_submodules("songforge")
-    + ["onnxruntime", "onnxruntime.capi._pybind_state", "mutagen", "soundfile"]
+    + ["onnxruntime", "onnxruntime.capi._pybind_state", "soundfile"]
 )
 
 # Pin CPython's own DLLs (especially OpenSSL 3.5.x) so PyInstaller never picks stale
@@ -94,14 +96,41 @@ a = Analysis(
     noarchive=False,
 )
 
-# Strip any duplicate PATH-discovered copies of pinned CPython DLLs that disagree with base_prefix
-filtered_binaries = []
-for dest_name, src_path, kind in a.binaries:
-    if Path(dest_name).name.lower() in pinned_lower:
-        if Path(src_path).resolve().parent != BASE_DLLS.resolve():
-            continue
-    filtered_binaries.append((dest_name, src_path, kind))
-a.binaries = filtered_binaries
+# Strip duplicate PATH-discovered copies of pinned CPython DLLs, and exclude
+# unused or GPL-only Qt plugins/DLLs (e.g. QtVirtualKeyboard, QtPdf, QML/Quick).
+DISALLOWED_QT_FILES = {
+    "qtvirtualkeyboardplugin.dll",
+    "qt6virtualkeyboard.dll",
+    "qt6qml.dll",
+    "qt6qmlmeta.dll",
+    "qt6qmlmodels.dll",
+    "qt6qmlworkerscript.dll",
+    "qt6quick.dll",
+    "qt6opengl.dll",
+    "qpdf.dll",
+    "qt6pdf.dll",
+    "qt6multimediawidgets.dll",
+    "qtmultimediawidgets.pyd",
+}
+
+
+def _keep_bundle_entry(dest_name: str, src_path: str) -> bool:
+    name = Path(dest_name).name.lower()
+    if name in DISALLOWED_QT_FILES:
+        return False
+    if name.startswith("qt_help_") and name.endswith(".qm"):
+        return False
+    if name in pinned_lower and Path(src_path).resolve().parent != BASE_DLLS.resolve():
+        return False
+    return True
+
+
+a.binaries = [
+    entry for entry in a.binaries if _keep_bundle_entry(entry[0], entry[1])
+]
+a.datas = [
+    entry for entry in a.datas if _keep_bundle_entry(entry[0], entry[1])
+]
 
 pyz = PYZ(a.pure)
 

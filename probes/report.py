@@ -73,7 +73,6 @@ def main():
             for p in (
                 "PySide6",
                 "httpx",
-                "mutagen",
                 "numpy",
                 "scipy",
                 "soundfile",

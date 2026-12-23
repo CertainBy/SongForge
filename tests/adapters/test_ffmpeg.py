@@ -156,3 +156,44 @@ def test_encoder_preserves_leading_silence_and_impulse(tmp_path, tools, suffix):
     actual, rate = sf.read(result.path)
     assert rate == 44100 and len(actual) == len(samples)
     assert np.argmax(np.abs(actual)) == 17533
+
+
+@pytest.mark.parametrize(
+    ("name", "codec"),
+    [
+        ("tag.mp3", ["-c:a", "libmp3lame"]),
+        ("tag.flac", ["-c:a", "flac"]),
+        ("tag.m4a", ["-c:a", "aac"]),
+        ("tag.ogg", ["-c:a", "libvorbis"]),
+        ("tag.opus", ["-c:a", "libopus"]),
+        ("tag.wav", ["-c:a", "pcm_s16le"]),
+    ],
+)
+def test_ffprobe_reads_utf8_tags_from_format_and_stream(tmp_path, tools, name, codec):
+    song = tmp_path / name
+    subprocess.run(
+        [
+            tools.ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            *codec,
+            "-metadata",
+            "TITLE=晴天",
+            "-metadata",
+            "ARTIST=周杰伦",
+            "-metadata",
+            "ALBUM=叶惠美",
+            song,
+        ],
+        check=True,
+    )
+    info = ffmpeg.probe_audio(song, tools=tools)
+    assert (info.metadata.artist, info.metadata.title, info.metadata.album) == (
+        "周杰伦",
+        "晴天",
+        "叶惠美",
+    )
