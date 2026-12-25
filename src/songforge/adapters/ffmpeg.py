@@ -114,12 +114,14 @@ def _run(command, *, timeout=180):
 
 
 def _input(tools: Tools, path: Path):
+    # Omit -xerror: real-world MP3s often carry trailing non-audio bytes after ID3v1
+    # (triggering benign mp3float "Header missing" warnings) while all audio frames
+    # decode cleanly. Fatal decode failures still exit non-zero or yield zero samples.
     return [
         tools.ffmpeg,
         "-nostdin",
         "-v",
         "error",
-        "-xerror",
         "-protocol_whitelist",
         "file,pipe",
         "-i",

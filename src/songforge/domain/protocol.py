@@ -93,6 +93,14 @@ class RetryFailedCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteSongCommand:
+    request_id: str
+    song_id: str
+    schema_version: str = PROTOCOL_VERSION
+    type: Literal["delete_song"] = "delete_song"
+
+
+@dataclass(frozen=True, slots=True)
 class GetReviewDetailCommand:
     request_id: str
     song_id: str
@@ -197,6 +205,7 @@ WorkerCommand = (
     | ResumeCommand
     | CancelCommand
     | RetryFailedCommand
+    | DeleteSongCommand
     | GetReviewDetailCommand
     | PrepareAuditionCommand
     | CloseAuditionCommand
@@ -506,6 +515,8 @@ def deserialize_command(line: str) -> WorkerCommand:
                 request_id=data["request_id"],
                 song_ids=list(data["song_ids"]) if data.get("song_ids") is not None else None,
             )
+        if msg_type == "delete_song":
+            return DeleteSongCommand(request_id=data["request_id"], song_id=data["song_id"])
         if msg_type == "get_review_detail":
             return GetReviewDetailCommand(request_id=data["request_id"], song_id=data["song_id"])
         if msg_type == "prepare_audition":

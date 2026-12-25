@@ -408,3 +408,39 @@ def test_db_size_mismatch_marks_batch_abnormal_and_skips_it(tmp_path):
         assert any("B0001" in msg and "体积" in msg for msg in db.batch_warnings)
     finally:
         db.close()
+
+
+def test_delete_song_removes_unpublished_failed_record_and_protects_published(tmp_path):
+    ws = PortableWorkspace(tmp_path)
+    db = Database(ws, probe_audio=ffmpeg.probe_audio)
+    try:
+        sid = _add_ready_song(db, "Band - Failed Song", fill=0.1)
+        source = Path(db.song(sid).summary.source_path)
+        vocals_dir = ws.vocals_dir / sid
+        vocals_dir.mkdir(parents=True, exist_ok=True)
+        (vocals_dir / "1.flac").write_bytes(b"temp")
+        with db.conn:
+            db.enqueue(sid)
+            db.update(sid, draft_status="processing")
+        with pytest.raises(release.ReleaseError, match="正在处理"):
+            release.delete_song(db, sid)
+
+        with db.conn:
+            db.update(sid, draft_status="failed", hard_errors=("测试失败",))
+        name = release.delete_song(db, sid)
+        assert name == "Band - Failed Song"
+        assert db.songs() == ()
+        assert source.is_file()
+        assert not (ws.review_dir / sid).exists()
+        assert not vocals_dir.exists()
+
+        # Published song (even if a later rerun failed) must never be deleted directly
+        pub_sid = _add_ready_song(db, "Band - Published Song", fill=0.2)
+        release.publish(db, pub_sid)
+        with db.conn:
+            db.update(pub_sid, draft_status="failed", hard_errors=("重跑失败",))
+        with pytest.raises(release.ReleaseError, match="已发布"):
+            release.delete_song(db, pub_sid)
+        assert len(db.songs()) == 1
+    finally:
+        db.close()

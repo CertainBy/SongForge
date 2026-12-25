@@ -23,6 +23,7 @@ from songforge.domain.models import (
 )
 from songforge.domain.protocol import (
     AuditionReadyEvent,
+    DeleteSongCommand,
     DiagnosticsExportedEvent,
     DownloadModelCommand,
     ErrorEvent,
@@ -693,4 +694,50 @@ def test_model_progress_event_and_persistent_batch_warnings(tmp_path: Path) -> N
         "--root",
         str(tmp_path),
     ]
+    window.close()
+
+
+def test_failed_row_allows_deleting_unpublished_song_only(tmp_path: Path, monkeypatch) -> None:
+    _get_app()
+    commands: list[WorkerCommand] = []
+    window = MainWindow(PortableWorkspace(tmp_path), on_command=commands.append)
+
+    unpublished_failed = SongSummary(
+        song_id="song-fail",
+        display_name="Queen - Somebody to Love",
+        artist="Queen",
+        title="Somebody to Love",
+        source_path=str(tmp_path / "Input" / "missing.flac"),
+        input_sha256="sha-fail",
+        draft_status=SongDraftStatus.FAILED,
+        hard_errors=("[Errno 2] No such file or directory",),
+    )
+    published_failed = SongSummary(
+        song_id="song-pub-fail",
+        display_name="Band - Rerun Failed",
+        artist="Band",
+        title="Rerun Failed",
+        source_path=str(tmp_path / "Input" / "pub.mp3"),
+        input_sha256="sha-pub",
+        draft_status=SongDraftStatus.FAILED,
+        published_revision=1,
+        published_batch_id="B0001",
+        hard_errors=("重跑失败",),
+    )
+    window.apply_event(SnapshotEvent(songs=(unpublished_failed, published_failed), batches=()))
+
+    assert _action_button_texts(window.table, 0, 5) == ["查看原因", "删除"]
+    assert _action_button_texts(window.table, 1, 5) == ["查看原因"]
+
+    replies = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(replies))
+    del_btn = next(
+        b for b in window.table.cellWidget(0, 5).findChildren(QPushButton) if b.text() == "删除"
+    )
+    del_btn.click()
+    assert not commands
+    del_btn.click()
+    assert len(commands) == 1
+    assert isinstance(commands[0], DeleteSongCommand)
+    assert commands[0].song_id == "song-fail"
     window.close()

@@ -407,3 +407,45 @@ def publish(db: Database, sid: str, *, force=False, check=lambda: None):
         if row["state"] == "prepared":
             _rollback(db, row)
         raise
+
+
+def delete_song(db: Database, sid: str) -> str:
+    """Remove an unpublished song record and its internal staging folders.
+
+    Never modifies or deletes original input files or published suites in ``Output/``.
+    """
+    song = db.song(sid)
+    summary = song.summary
+    if summary.draft_status in (SongDraftStatus.PROCESSING, SongDraftStatus.PUBLISHING):
+        raise ReleaseError("正在处理的歌曲无法删除，请先停止任务")
+    has_batch = (
+        db.conn.execute("SELECT 1 FROM batches WHERE song_id=?", (sid,)).fetchone() is not None
+    )
+    has_prepared = (
+        db.conn.execute(
+            "SELECT 1 FROM release_journal WHERE song_id=? AND state='prepared'", (sid,)
+        ).fetchone()
+        is not None
+    )
+    if (
+        summary.published_revision is not None
+        or summary.published_batch_id
+        or has_batch
+        or has_prepared
+    ):
+        raise ReleaseError("已发布的歌曲记录无法直接删除，请修复后重试或保留记录")
+    with db.conn:
+        db.conn.execute("DELETE FROM tasks WHERE song_id=?", (sid,))
+        db.conn.execute("DELETE FROM artifacts WHERE song_id=?", (sid,))
+        db.conn.execute("DELETE FROM release_journal WHERE song_id=?", (sid,))
+        db.conn.execute("DELETE FROM songs WHERE song_id=?", (sid,))
+    for base in (db.workspace.review_dir, db.workspace.vocals_dir):
+        if not base.exists() or is_link(base):
+            continue
+        try:
+            folder = _checked(base, sid)
+        except ReleaseError:
+            continue
+        if folder.exists() and folder.is_dir() and not is_link(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+    return summary.display_name

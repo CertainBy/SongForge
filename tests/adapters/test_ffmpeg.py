@@ -122,6 +122,39 @@ def test_decode_error(tmp_path, tools):
         ffmpeg.probe_audio(src, tools=tools)
 
 
+def test_mp3_with_trailing_data_after_id3v1_still_decodes(tmp_path, tools):
+    clean = tmp_path / "clean.mp3"
+    subprocess.run(
+        [
+            tools.ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=2",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "320k",
+            clean,
+        ],
+        check=True,
+    )
+    trailing = tmp_path / "Artist - Trailing.mp3"
+    # ID3v1 tag followed by non-audio bytes containing accidental MPEG syncwords (0xFF 0xF*)
+    fake_tail = b"TAG" + b"\x00" * 125 + (b"\x12\x34\xff\xfb\x90\x00\xab\xcd" * 256)
+    trailing.write_bytes(clean.read_bytes() + fake_tail)
+
+    info = ffmpeg.probe_audio(trailing, tools=tools)
+    assert info.codec == "mp3"
+    assert info.duration_sec == pytest.approx(2.0, abs=0.01)
+    pcm = ffmpeg.decode_stereo_f32(tools, trailing, 44100)
+    assert len(pcm) == 44100 * 2 * 8
+    out = ffmpeg.transcode_audio(trailing, tmp_path / "out.mp3", tools=tools)
+    assert out.duration_sec == pytest.approx(2.0, abs=0.01)
+
+
 def test_blocked_decoder_pipe_times_out_without_blocking_next_file(monkeypatch, tmp_path):
     command = [sys.executable, "-c", "import time; time.sleep(30)"]
     monkeypatch.setattr(ffmpeg, "_input", lambda *_: command)

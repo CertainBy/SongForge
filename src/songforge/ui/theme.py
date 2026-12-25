@@ -365,6 +365,26 @@ def build_stylesheet(t: ThemeTokens = TOKENS) -> str:
         border-color: {t.border_strong};
     }}
 
+    QPushButton#TableActionDanger {{
+        background-color: {t.danger_soft};
+        color: {t.danger_text};
+        border: 1px solid {t.danger_border};
+        border-radius: 6px;
+        padding: 4px 10px;
+        font-size: 12px;
+        min-height: 16px;
+    }}
+    QPushButton#TableActionDanger:hover {{
+        background-color: rgba(239, 68, 68, 0.24);
+        border-color: {t.danger};
+        color: #FFFFFF;
+    }}
+    QPushButton#TableActionDanger:disabled {{
+        background-color: {t.bg_subtle};
+        color: {t.text_muted};
+        border-color: {t.border};
+    }}
+
     QPushButton#PlayBtn {{
         background-color: {t.primary};
         color: #FFFFFF;

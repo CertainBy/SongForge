@@ -49,6 +49,7 @@ from songforge.domain.protocol import (
     AuditionReadyEvent,
     BatchUpdatedEvent,
     CancelCommand,
+    DeleteSongCommand,
     DiagnosticsExportedEvent,
     DownloadModelCommand,
     ErrorEvent,
@@ -403,7 +404,7 @@ class MainWindow(QMainWindow):
         header_view.setHighlightSections(False)
         header_view.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col_idx, width in ((1, 64), (2, 64), (3, 64), (4, 174), (5, 168)):
+        for col_idx, width in ((1, 64), (2, 64), (3, 64), (4, 174), (5, 176)):
             header_view.setSectionResizeMode(col_idx, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col_idx, width)
         for col_idx in (1, 2, 3):
@@ -948,16 +949,34 @@ class MainWindow(QMainWindow):
                     lambda _=False, sid=song.song_id: self._confirm_force_export(sid)
                 )
                 hbox.addWidget(btn_force)
-        elif song.hard_errors:
-            btn_err = QPushButton("查看原因")
-            btn_err.setObjectName("TableActionBtn")
-            btn_err.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn_err.clicked.connect(
-                lambda _=False, errs=song.hard_errors: QMessageBox.warning(
-                    self, "无法发布这首歌", "\n".join(errs)
-                )
+        elif song.draft_status == SongDraftStatus.FAILED or song.hard_errors:
+            errs = song.hard_errors or (
+                (song.status_message_zh,) if song.status_message_zh else ()
             )
-            hbox.addWidget(btn_err)
+            if errs:
+                btn_err = QPushButton("查看原因")
+                btn_err.setObjectName("TableActionBtn")
+                btn_err.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_err.clicked.connect(
+                    lambda _=False, e=errs: QMessageBox.warning(
+                        self, "无法发布这首歌", "\n".join(e)
+                    )
+                )
+                hbox.addWidget(btn_err)
+
+            if (
+                song.draft_status == SongDraftStatus.FAILED
+                and song.published_revision is None
+            ):
+                btn_del = QPushButton("删除")
+                btn_del.setObjectName("TableActionDanger")
+                btn_del.setToolTip("仅从队列中删除该失败记录，不会删除原始音频文件")
+                btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_del.setEnabled(not self._is_running)
+                btn_del.clicked.connect(
+                    lambda _=False, s=song: self._confirm_delete_song(s)
+                )
+                hbox.addWidget(btn_del)
 
         hbox.addStretch()
         return wrapper
@@ -1078,6 +1097,23 @@ class MainWindow(QMainWindow):
         finally:
             if self._active_review_dialog is dlg:
                 self._active_review_dialog = None
+
+    def _confirm_delete_song(self, song: SongSummary) -> None:
+        reply = QMessageBox.question(
+            self,
+            "删除失败记录？",
+            f"确定从队列中删除《{song.display_name}》的失败记录吗？\n\n"
+            "仅清除 SongForge 的失败记录与临时缓存，不会删除原始音频文件。\n"
+            "若该文件仍在 Input 目录中，下次扫描时会重新加入队列。",
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._emit(
+                DeleteSongCommand(
+                    request_id=self._next_request_id(),
+                    song_id=song.song_id,
+                )
+            )
+            self.lbl_status.setText(f"正在删除失败记录：{song.display_name}...")
 
     def _confirm_force_export(self, song_id: str) -> None:
         reply = QMessageBox.question(

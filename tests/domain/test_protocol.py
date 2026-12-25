@@ -19,6 +19,7 @@ from songforge.domain.protocol import (
     PROTOCOL_VERSION,
     AuditionReadyEvent,
     CloseAuditionCommand,
+    DeleteSongCommand,
     DiagnosticsExportedEvent,
     ExportDiagnosticsCommand,
     GetReviewDetailCommand,
@@ -174,7 +175,11 @@ def test_rejects_unknown_schema_version_or_message_type() -> None:
 
 
 def test_audition_review_and_model_messages():
-    for command in (PrepareAuditionCommand("p", "song", 44100, 1), CloseAuditionCommand("p")):
+    for command in (
+        PrepareAuditionCommand("p", "song", 44100, 1),
+        CloseAuditionCommand("p"),
+        DeleteSongCommand("d", "song"),
+    ):
         assert deserialize_command(serialize_message(command)) == command
     for event in (
         ModelProgressEvent("m", "model", 25, "正在下载"),

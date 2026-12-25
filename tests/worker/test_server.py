@@ -107,6 +107,9 @@ def test_worker_real_ipc_live_controls_and_settings(tmp_path):
             assert until("error").request_id == message.request_id
             until("snapshot")
         assert not list((root / "Output").rglob("*"))
+        send(p.DeleteSongCommand("del", sid))
+        assert until("snapshot").songs == ()
+        assert (root / "Input" / "测试 - Demo.wav").is_file()
         send(p.ShutdownCommand("stop"))
         assert proc.wait(timeout=10) == 0
         assert lines.get(timeout=5) is None
@@ -119,7 +122,7 @@ def test_worker_real_ipc_live_controls_and_settings(tmp_path):
         proc.stdout.close()
     restart = subprocess.run(cmd, env=env, input=b"", capture_output=True, check=True, timeout=20)
     snap = p.deserialize_event(restart.stdout.decode("utf8"))
-    assert snap.settings == cfg and snap.songs[0].song_id == sid
+    assert snap.settings == cfg and snap.songs == ()
 
 
 def test_native_and_python_stdout_are_quarantined(tmp_path):

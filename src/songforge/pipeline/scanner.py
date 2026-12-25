@@ -133,6 +133,8 @@ def scan_inputs(db: Database, paths, *, check=lambda: None, on_error=None):
                             hard_errors=(),
                             status_message_zh="",
                         )
+                        if previous["duration_sec"] == 0:
+                            changes.update(artist=m.artist, title=m.title, album=m.album)
                     db.update(sid, **changes)
                 else:
                     stem = build_safe_stem(m.artist, m.title, existing_stems=stems)

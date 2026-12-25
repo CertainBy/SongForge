@@ -17,7 +17,7 @@ from songforge.pipeline.runner import Runner
 from songforge.pipeline.scanner import scan_inputs
 from songforge.storage.db import Database
 from songforge.storage.reconcile import reconcile_batches
-from songforge.storage.release import publish, reconcile_startup
+from songforge.storage.release import delete_song, publish, reconcile_startup
 from songforge.storage.settings import load_settings, save_settings
 from songforge.worker.audition import Audition
 from songforge.worker.diagnostics import export_diagnostics
@@ -220,6 +220,9 @@ class Server:
         if isinstance(cmd, (p.StartBatchCommand, p.RetryFailedCommand)):
             self._batch(db, ticket, cmd)
             self._models()
+        elif isinstance(cmd, p.DeleteSongCommand):
+            name = delete_song(db, cmd.song_id)
+            self.emit(p.LogEvent("info", f"已删除失败记录：{name}", cmd.song_id))
         elif isinstance(cmd, p.UpdateSettingsCommand):
             save_settings(self.ws.config_path, cmd.settings)
             self.settings = cmd.settings
