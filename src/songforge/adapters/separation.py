@@ -15,6 +15,7 @@ from scipy import signal
 from songforge.adapters import ffmpeg, gpu
 from songforge.domain.models import AccompanimentFormat, SeparationProfile
 from songforge.domain.protocol import WorkerSettings
+from songforge.domain.workspace import managed_child
 
 log = logging.getLogger(__name__)
 RATE = 44100
@@ -134,6 +135,9 @@ def separate(
         voice = _predict(model, device, x, mdx, progress)
     if voice.shape != x.shape:
         raise ffmpeg.AudioError("分离时间轴错误")
+    # Recheck the destinations after the potentially long inference step.
+    managed_child(vocals.parent, vocals.name)
+    managed_child(backing.parent, backing.name)
     vocals.parent.mkdir(parents=True, exist_ok=True)
     backing.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=backing.parent) as tmp:

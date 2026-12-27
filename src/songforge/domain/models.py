@@ -228,6 +228,18 @@ class SongSummary:
     manual_draft: bool = False
     draft_pitch_action: Literal["keep", "omit", "unchanged"] = "unchanged"
 
+    @property
+    def can_delete_failed_record(self) -> bool:
+        """Only an unpublished failure without a saved edit can be discarded."""
+        return (
+            self.draft_status == SongDraftStatus.FAILED
+            and self.published_revision is None
+            and not self.published_batch_id
+            and not self.manual_draft
+            and not self.manual_lyrics_locked
+            and not self.manual_pitch_locked
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class BatchSummary:

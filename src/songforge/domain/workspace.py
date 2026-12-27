@@ -7,6 +7,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+def is_link(path: Path | os.DirEntry[str]) -> bool:
+    """A directory junction on Windows is not reported as a symbolic link."""
+    return path.is_symlink() or path.is_junction()
+
+
+def managed_child(base: Path, *parts: str) -> Path:
+    """Validate every component from a managed workspace directory to a write target."""
+    relative = Path(*parts)
+    if relative.anchor or not relative.parts or ".." in relative.parts:
+        raise ValueError("工作目录路径越界")
+    path = base
+    if is_link(path):
+        raise ValueError("拒绝写入符号链接或目录联接")
+    for part in relative.parts:
+        path = path / part
+        if is_link(path):
+            raise ValueError("拒绝写入符号链接或目录联接")
+    return path
+
+
 @dataclass(frozen=True, slots=True)
 class PortableWorkspace:
     """Resolved layout of a portable SongForge installation directory."""

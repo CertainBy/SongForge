@@ -335,27 +335,31 @@ class LocalAudioPlayer(QObject):
         elif self._is_playing and self._active_key == key:
             self._stream.switch_track(key)
 
-    def switch_track(self, key: str, *, auto_play: bool = False, start_ms: int = 0) -> bool:
-        """Switch seamlessly to ``key`` without stopping playback or losing sync."""
+    def _select_track(self, key: str) -> bool:
         path = self._track_paths.get(key)
         if path is None:
             self.playback_error.emit("尚未生成对应音轨文件，无法试听。")
             return False
-
+        # Late PCM arrivals must never replay an earlier selection or seek backwards.
+        self._pending_play_key = self._pending_switch_key = None
         self._active_key = key
         self._current_path = path
+        return True
+
+    def switch_track(self, key: str, *, auto_play: bool = False, start_ms: int = 0) -> bool:
+        """Switch seamlessly to ``key`` without stopping playback or losing sync."""
+        if not self._select_track(key):
+            return False
 
         if self._is_playing:
             # Zero-gap click-free crossfade on the already running hardware stream.
             # If the target stem is still decoding, keep current audio unbroken until ready.
             if self._stream.has_track(key):
-                self._pending_switch_key = None
                 self._stream.switch_track(key)
             else:
                 self._pending_switch_key = key
             return True
 
-        self._pending_switch_key = None
         self._stream.switch_track(key)
         if self._is_paused:
             self._paused_track_changed = True
@@ -368,13 +372,9 @@ class LocalAudioPlayer(QObject):
 
     def toggle_play_pause(self, key: str, *, start_ms: int = 0) -> bool:
         """Toggle playback of the selected stem, preserving the shared position."""
-        path = self._track_paths.get(key)
-        if path is None:
-            self.playback_error.emit("尚未生成对应音轨文件，无法试听。")
+        if not self._select_track(key):
             return False
 
-        self._active_key = key
-        self._current_path = path
         self._stream.switch_track(key)
 
         if self._is_playing:
@@ -434,6 +434,8 @@ class LocalAudioPlayer(QObject):
         return self._start_stream(key, start_ms=self.position_ms or start_ms)
 
     def seek(self, position_ms: int) -> None:
+        if self._pending_play_key is not None:
+            self._pending_start_ms = max(0, int(position_ms))
         actual_ms = self._stream.seek_ms(position_ms)
         if self._sink is not None:
             if self._is_playing:

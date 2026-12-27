@@ -26,6 +26,7 @@ from songforge.domain.shengyu import (
     serialize_compact_reference,
     validate_lrc_content,
 )
+from songforge.domain.workspace import managed_child
 from songforge.pipeline.scanner import duration_error, probe_source, sidecar
 from songforge.storage.db import Database, digest, verified
 from songforge.storage.release import PITCH_FLAGS, publish, published_intact, validate_draft
@@ -111,12 +112,14 @@ class Runner:
         *,
         check=lambda: None,
         progress=lambda *_: None,
+        prepare_model=None,
     ):
         self.db = db
         self.ws = db.workspace
         self.settings = settings
         self.check = check
         self.progress = progress
+        self.prepare_model = prepare_model
 
     def signal(self, stage, percent, message):
         self.check()
@@ -127,6 +130,8 @@ class Runner:
 
     def model(self, spec):
         self.check()
+        if self.prepare_model is not None:
+            return self.prepare_model(spec)
         return catalog.ensure(
             self.ws.models_dir, spec, self.settings, progress=lambda *_: self.check()
         )
@@ -215,8 +220,8 @@ class Runner:
                     progress_pct=0,
                     status_message_zh="开始处理",
                 )
-            self.folder = self.ws.review_dir / sid / str(self.rev)
-            self.folder.mkdir(parents=True, exist_ok=True)
+            self.folder = managed_child(self.ws.review_dir, sid, str(self.rev))
+            self.folder.mkdir(parents=True)
             self.tools = ffmpeg.discover_tools(self.ws.root)
             original = self._original()
             voice = self._separate(original)
@@ -288,9 +293,8 @@ class Runner:
                 raise ValueError(problem)
             if is_original_direct_copy_eligible(info)[0]:
                 dst = self.folder / ("original." + info.extension)
-                shutil.copyfile(path, dst)
-                if digest(dst) != s.input_sha256:
-                    raise ValueError("复制原唱时输入发生变化")
+                with path.open("rb") as src, dst.open("xb") as output:
+                    shutil.copyfileobj(src, output)
                 origin = "copy"
             else:
                 dst = self.folder / "original.mp3"
@@ -306,6 +310,8 @@ class Runner:
                 parents=parents,
                 params={"recipe": "original-v2"},
             )
+            if origin == "copy" and item.sha256 != s.input_sha256:
+                raise ValueError("复制原唱时输入发生变化")
         self.duration = item.duration_sec
         self.save("original", item, duration_sec=self.duration, separation_state="running")
         return item
@@ -330,7 +336,7 @@ class Runner:
             out = separate(
                 source,
                 model,
-                self.ws.vocals_dir / self.sid / f"{self.rev}.flac",
+                managed_child(self.ws.vocals_dir, self.sid, f"{self.rev}.flac"),
                 self.folder / ("backing" + ext),
                 self.settings,
                 duration=self.duration,
@@ -451,7 +457,8 @@ class Runner:
         if issues := validate_lrc_content(text, self.duration):
             raise ValueError(issues[0].message_zh)
         out = self.folder / "lyrics.lrc"
-        out.write_bytes(text.encode("utf8"))
+        with out.open("xb") as output:
+            output.write(text.encode("utf8"))
         item = artifact(
             self.sid,
             self.rev,
@@ -504,7 +511,8 @@ class Runner:
         records = []
         if result.notes:
             path = self.folder / "pitch.reference.json"
-            path.write_bytes(serialize_compact_reference(result.notes))
+            with path.open("xb") as output:
+                output.write(serialize_compact_reference(result.notes))
             records.append(
                 artifact(
                     self.sid,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -93,3 +94,26 @@ def test_decode_stem_int16_and_player_deferred_seamless_switch(tmp_path: Path) -
     assert player._pending_switch_key is None
     assert player._stream._active_key == "accompaniment"
     player.close()
+
+
+def test_late_decode_cannot_restart_an_abandoned_play_request(tmp_path):
+    _get_app()
+    player = LocalAudioPlayer()
+    sink = Mock()
+    sink.bufferSize.return_value = sink.bytesFree.return_value = 1024
+    player._sink = sink
+    pcm = tmp_path / "audio.pcm"
+    np.zeros((player.sample_rate, 2), dtype="<i2").tofile(pcm)
+    player.set_tracks({"original": tmp_path / "o.wav", "vocals": tmp_path / "v.flac"})
+    try:
+        player.attach_pcm("vocals", pcm)
+        assert player.switch_track("original", auto_play=True, start_ms=80)
+        assert not player.is_playing
+        assert player.switch_track("vocals", auto_play=True, start_ms=300)
+        assert player.position_ms == 300
+        player.attach_pcm("original", pcm)
+        assert player.position_ms == 300
+        assert player.active_track == "vocals" and player.is_playing
+        assert sink.start.call_count == 1
+    finally:
+        player.close()

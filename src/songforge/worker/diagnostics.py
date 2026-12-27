@@ -13,6 +13,7 @@ from pathlib import Path
 from songforge import __version__
 from songforge.adapters import catalog, ffmpeg, gpu
 from songforge.domain.models import SongDraftStatus
+from songforge.domain.workspace import is_link, managed_child
 from songforge.storage.db import Database
 
 # An exception, a native library or a multiline traceback can contain arbitrary
@@ -161,10 +162,12 @@ def _statistics(db: Database) -> list[str]:
 
 def export_diagnostics(db: Database) -> Path:
     ws = db.workspace
+    if is_link(ws.logs_dir):
+        raise ValueError("拒绝写入符号链接或目录联接")
     models = catalog.status(ws.models_dir)
     try:
-        tail = _recent_logs(ws.logs_dir / "worker.log")
-    except OSError:
+        tail = _recent_logs(managed_child(ws.logs_dir, "worker.log"))
+    except (OSError, ValueError):
         tail = ["日志读取失败"]
     now = datetime.now()
     lines = [
@@ -193,7 +196,7 @@ def export_diagnostics(db: Database) -> Path:
     base = f"diagnostics-{now:%Y%m%d-%H%M%S}"
     # Exclusive creation also protects an existing report or symlink at the target name.
     for i in range(1000):
-        path = ws.logs_dir / (base + (f"-{i}" if i else "") + ".txt")
+        path = managed_child(ws.logs_dir, base + (f"-{i}" if i else "") + ".txt")
         try:
             with path.open("x", encoding="utf8", newline="\n") as file:
                 file.write("\n".join(lines) + "\n")

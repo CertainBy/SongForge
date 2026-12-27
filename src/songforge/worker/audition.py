@@ -9,6 +9,7 @@ from uuid import uuid4
 from songforge.adapters import ffmpeg
 from songforge.domain import protocol as p
 from songforge.domain.models import ArtifactRole
+from songforge.domain.workspace import managed_child
 from songforge.storage.db import Database
 
 
@@ -33,7 +34,7 @@ class Audition:
         self.close()
         cancelled = Event()
         # The normal startup reconciler also removes abandoned UUID scratch directories.
-        folder = self.workspace.work_dir / uuid4().hex
+        folder = managed_child(self.workspace.work_dir, uuid4().hex)
         folder.mkdir()
         self.active = (cmd.request_id, cancelled, folder)
         self.pool.submit(self._decode, cmd, tracks, cancelled, folder)

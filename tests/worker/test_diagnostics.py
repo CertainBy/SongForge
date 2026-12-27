@@ -4,6 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from songforge import __version__
 from songforge.adapters import catalog, ffmpeg, gpu
 from songforge.domain import protocol as p
@@ -149,5 +151,18 @@ def test_diagnostic_tolerates_missing_tools_and_does_not_copy_probe_errors(tmp_p
         assert first != second
         report = first.read_text(encoding="utf8")
         assert "未找到" in report and "枚举失败" in report and "private name" not in report
+    finally:
+        db.close()
+
+
+def test_export_diagnostics_rejects_logs_directory_link(tmp_path, directory_link):
+    ws = PortableWorkspace(tmp_path)
+    db = Database(ws)
+    try:
+        ws.logs_dir.rmdir()
+        directory_link(ws.logs_dir, ws.input_dir)
+        with pytest.raises(ValueError, match="联接|链接"):
+            diagnostics.export_diagnostics(db)
+        assert list(ws.input_dir.iterdir()) == []
     finally:
         db.close()

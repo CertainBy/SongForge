@@ -235,7 +235,9 @@ class Server:
             )
         elif isinstance(cmd, (p.CheckModelsCommand, p.DownloadModelCommand)):
             if isinstance(cmd, p.DownloadModelCommand):
-                self._download(cmd, check)
+                if cmd.model_id not in catalog.CATALOG:
+                    raise ValueError("未知模型")
+                self._prepare_model(catalog.CATALOG[cmd.model_id], cmd.request_id, check, cmd)
             self._models()
         elif isinstance(cmd, p.ResearchLyricsCommand):
             self.emit(review.research_lyrics(db, cmd, check=check))
@@ -272,9 +274,8 @@ class Server:
         self.models = catalog.status(self.ws.models_dir)
         self.emit(p.ModelStatusEvent(self.models))
 
-    def _download(self, cmd: p.DownloadModelCommand, check):
-        if cmd.model_id not in catalog.CATALOG:
-            raise ValueError("未知模型")
+    def _prepare_model(self, spec, request_id, check, cmd: p.DownloadModelCommand | None = None):
+        """Share transfer reporting between manual downloads and on-demand acquisition."""
         last = -1
 
         def notify(pct):
@@ -283,30 +284,35 @@ class Server:
                 last = pct
                 self.emit(
                     p.ModelProgressEvent(
-                        cmd.request_id,
-                        cmd.model_id,
+                        request_id,
+                        spec.model_id,
                         pct,
-                        f"正在准备模型 {cmd.model_id} ({pct}%)",
+                        f"正在准备模型 {spec.model_id} ({pct}%)",
                     )
                 )
 
         def progress(done, total):
             check()
+            if last < 0:
+                notify(0)
             # Transfers can restart from zero on another mirror. Reserve 100 for
             # a verified, atomically installed model, even after the last byte.
             notify(min(95, (done * 20 // total) * 5))
 
-        notify(0)
-        catalog.ensure(
+        if cmd is not None:
+            notify(0)
+        path = catalog.ensure(
             self.ws.models_dir,
-            catalog.CATALOG[cmd.model_id],
+            spec,
             self.settings,
-            source=cmd.source,
-            local_path=cmd.local_path,
-            proxy_url=cmd.proxy_url,
+            source=cmd.source if cmd else "auto",
+            local_path=cmd.local_path if cmd else None,
+            proxy_url=cmd.proxy_url if cmd else None,
             progress=progress,
         )
-        notify(100)
+        if last >= 0:  # A cache hit during processing does not start a transfer.
+            notify(100)
+        return path
 
     def _batch(self, db, ticket, cmd):
         settings = self.settings
@@ -342,6 +348,11 @@ class Server:
                 if not songs[sid].manual_draft
                 and (not retry or songs[sid].draft_status == SongDraftStatus.FAILED)
             ]
+        # Task progress carries its own ID. Repeating the entire library for every
+        # song makes the JSONL stream grow quadratically with the size of a queue.
+        started = False
+        batches = db.batches()
+        warnings = db.batch_warnings
         for sid, task in tasks:
 
             def check(current=sid):
@@ -350,10 +361,17 @@ class Server:
             def progress(tid, song_id, stage, value, message):
                 self.emit(p.TaskProgressEvent(tid, song_id, stage, value, message))
 
+            def prepare_model(spec, check=check):
+                return self._prepare_model(spec, cmd.request_id, check)
+
             try:
                 check()
-                self.snapshot(db, task)
-                Runner(db, settings, check=check, progress=progress).run(sid, task)
+                if not started:
+                    self.snapshot(db, task)
+                    started = True
+                Runner(
+                    db, settings, check=check, progress=progress, prepare_model=prepare_model
+                ).run(sid, task)
             except CancelledError:
                 with db.conn:
                     db.finish(task, "cancelled")
@@ -362,4 +380,10 @@ class Server:
                     db.finish(task, "failed", str(exc)[:600])
                 self.error(cmd, exc, "processing_failed")
             self.emit(p.SongUpdatedEvent(db.song(sid).summary))
-            self.emit(p.BatchUpdatedEvent(db.batches()))
+            current = db.batches()
+            if db.batch_warnings != warnings:
+                warnings = db.batch_warnings
+                self.snapshot(db, task)
+            elif current != batches:
+                self.emit(p.BatchUpdatedEvent(current))
+            batches = current

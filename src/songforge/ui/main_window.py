@@ -123,6 +123,7 @@ class MainWindow(QMainWindow):
         self._search_query: str = ""
         self._is_paused = False
         self._is_running = False
+        self._progress_song_id: str | None = None
         self._request_seq = 0
 
         self.setWindowTitle("SongForge · 练歌素材工作台")
@@ -456,6 +457,10 @@ class MainWindow(QMainWindow):
         self.lbl_status.setObjectName("MutedLabel")
         self.lbl_status.setWordWrap(True)
 
+        self.lbl_model_progress = QLabel()
+        self.lbl_model_progress.setObjectName("MonoLabel")
+        self.lbl_model_progress.hide()
+
         self.lbl_progress_pct = QLabel("0%")
         self.lbl_progress_pct.setObjectName("MonoLabel")
         self.lbl_progress_pct.setMinimumWidth(38)
@@ -464,6 +469,7 @@ class MainWindow(QMainWindow):
         )
 
         prog_row.addWidget(self.lbl_status, stretch=1)
+        prog_row.addWidget(self.lbl_model_progress)
         prog_row.addWidget(self.lbl_progress_pct)
         footer_col.addLayout(prog_row)
 
@@ -531,10 +537,10 @@ class MainWindow(QMainWindow):
         return [sid for sid in self._song_order if song_needs_review(self._songs[sid])]
 
     def _history_songs(self) -> list[SongSummary]:
+        # A new draft or failed rerun does not remove the last published revision.
         return [
-            self._songs[sid]
-            for sid in self._song_order
-            if self._songs[sid].draft_status == SongDraftStatus.PUBLISHED
+            song for song in self._songs.values()
+            if song.published_revision is not None or song.draft_status == SongDraftStatus.PUBLISHED
         ]
 
     def _on_filter_card_clicked(self, key: str) -> None:
@@ -742,6 +748,8 @@ class MainWindow(QMainWindow):
 
     def apply_event(self, event: WorkerEvent) -> None:
         if isinstance(event, SnapshotEvent):
+            self._progress_song_id = None
+            self.lbl_model_progress.hide()
             self._songs = {song.song_id: song for song in event.songs}
             self._song_order = [song.song_id for song in event.songs]
             self._batches = event.batches
@@ -766,24 +774,31 @@ class MainWindow(QMainWindow):
             if self._active_settings_dialog is not None:
                 self._active_settings_dialog.update_models(self._models)
         elif isinstance(event, SongUpdatedEvent):
-            if event.song.song_id not in self._songs:
-                self._song_order.append(event.song.song_id)
-            self._songs[event.song.song_id] = event.song
-            self._refresh_table()
+            if self._progress_song_id == event.song.song_id:
+                self._progress_song_id = None
+            self._update_song(event.song)
             self._refresh_kpis()
             self._sync_control_states()
             self._sync_idle_status()
             self._sync_history_dialog()
         elif isinstance(event, ModelProgressEvent):
-            self.lbl_status.setText(event.message_zh)
-            self._set_progress(event.progress_pct)
+            if self._songs or self._is_running:
+                self.lbl_model_progress.setText(event.message_zh)
+                self.lbl_model_progress.show()
+            else:
+                # Before any songs are queued the footer is free for initial setup.
+                self.lbl_status.setText(event.message_zh)
+                self._set_progress(event.progress_pct)
             if self._active_settings_dialog is not None:
                 self._active_settings_dialog.apply_model_progress(event)
         elif isinstance(event, TaskProgressEvent):
+            self.lbl_model_progress.hide()
             self.lbl_status.setText(event.message_zh)
             self._is_running = True
             if event.song_id in self._songs:
                 old = self._songs[event.song_id]
+                started = self._progress_song_id != event.song_id
+                self._progress_song_id = event.song_id
                 self._songs[event.song_id] = replace(
                     old,
                     progress_pct=event.progress_pct,
@@ -795,7 +810,9 @@ class MainWindow(QMainWindow):
                     self._set_progress(total // len(active_ids))
                 else:
                     self._set_progress(event.progress_pct)
-                self._refresh_table()
+                if event.song_id in self._visible_song_ids:
+                    row = self._visible_song_ids.index(event.song_id)
+                    self._render_row(row, event.song_id, actions=started)
             self._sync_control_states()
         elif isinstance(event, ReviewDetailEvent):
             if (
@@ -826,6 +843,7 @@ class MainWindow(QMainWindow):
             if self._active_review_dialog is not None:
                 self._active_review_dialog.apply_result(event)
         elif isinstance(event, ModelStatusEvent):
+            self.lbl_model_progress.hide()
             self._models = event.models
             self._refresh_model_banner()
             if self._active_settings_dialog is not None:
@@ -893,8 +911,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_kpis(self) -> None:
         songs = list(self._songs.values())
-        done = sum(1 for s in songs if s.draft_status == SongDraftStatus.PUBLISHED)
-        queue = len(songs) - done
+        done = len(self._history_songs())
+        queue = len(self._active_song_ids())
         review = sum(1 for s in songs if song_needs_review(s))
         failed = sum(1 for s in songs if s.draft_status == SongDraftStatus.FAILED)
 
@@ -910,17 +928,52 @@ class MainWindow(QMainWindow):
         ]
         self.table.setRowCount(len(self._visible_song_ids))
         for row, song_id in enumerate(self._visible_song_ids):
-            song = self._songs[song_id]
-            render_song_row(self.table, row, song)
-            self.table.setCellWidget(row, 5, self._build_action_cell(song))
-            self.table.setRowHeight(row, 54)
+            self._render_row(row, song_id)
 
+        self._refresh_queue_view()
+
+    def _render_row(self, row: int, song_id: str, *, actions: bool = True) -> None:
+        song = self._songs[song_id]
+        processing = song_id == self._progress_song_id
+        if processing:
+            song = replace(song, draft_status=SongDraftStatus.PROCESSING, hard_errors=())
+        render_song_row(self.table, row, song)
+        if actions:
+            widget = QWidget() if processing else self._build_action_cell(song)
+            self.table.setCellWidget(row, 5, widget)
+
+    def _update_song(self, song: SongSummary) -> None:
+        """Apply one Worker update without replacing unrelated rows or their controls."""
+        sid = song.song_id
+        previous = self._songs.get(sid)
+        if previous is None:
+            self._song_order.append(sid)
+        self._songs[sid] = song
+        visible = self._matches_filter(song)
+        if sid in self._visible_song_ids:
+            row = self._visible_song_ids.index(sid)
+            if visible:
+                self._render_row(row, sid)
+            else:
+                self._visible_song_ids.pop(row)
+                self.table.removeRow(row)
+        elif visible:
+            row = len(self._visible_song_ids)
+            if previous is not None:
+                # A changed title or status can bring a filtered song back into view.
+                earlier = self._song_order[:self._song_order.index(sid)]
+                row = sum(self._matches_filter(self._songs[key]) for key in earlier)
+            self._visible_song_ids.insert(row, sid)
+            self.table.insertRow(row)
+            self._render_row(row, sid)
         self._refresh_queue_view()
 
     def _on_table_double_clicked(self, row: int, _column: int) -> None:
         if not (0 <= row < len(self._visible_song_ids)):
             return
         song = self._songs[self._visible_song_ids[row]]
+        if song.song_id == self._progress_song_id:
+            return
         if song_needs_review(song):
             self.open_review(song.song_id)
         elif song.hard_errors:
@@ -964,10 +1017,7 @@ class MainWindow(QMainWindow):
                 )
                 hbox.addWidget(btn_err)
 
-            if (
-                song.draft_status == SongDraftStatus.FAILED
-                and song.published_revision is None
-            ):
+            if song.can_delete_failed_record:
                 btn_del = QPushButton("删除")
                 btn_del.setObjectName("TableActionDanger")
                 btn_del.setToolTip("仅从队列中删除该失败记录，不会删除原始音频文件")

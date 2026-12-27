@@ -11,6 +11,7 @@ from songforge.domain.models import ArtifactRole as R
 from songforge.domain.models import LyricsSource, PitchSource, ReviewFlag, SongMetadata
 from songforge.domain.protocol import ResearchLyricsCommand, ReviewDetailEvent, SaveReviewCommand
 from songforge.domain.shengyu import build_safe_stem, validate_lrc_content
+from songforge.domain.workspace import managed_child
 from songforge.pipeline.runner import LYRIC_FLAGS, artifact
 from songforge.storage.db import Database, verified
 from songforge.storage.release import PITCH_FLAGS, ReleaseError, publish
@@ -116,9 +117,15 @@ def save_review(db: Database, cmd: SaveReviewCommand, *, check=lambda: None):
     text = None
     if cmd.lyrics_text is not None:
         text = cmd.lyrics_text.removeprefix("\ufeff")
-        if issues := validate_lrc_content(text, song.duration_sec):
+        issues = validate_lrc_content(text, song.duration_sec)
+        if issues and (not draft or any(issue.code == "LRC_TOO_LARGE" for issue in issues)):
             raise ValueError(issues[0].message_zh)
-        flags = [f for f in flags if f != ReviewFlag.LYRICS_MISSING]
+        if issues:
+            # A partial edit stays in Review. It cannot enable the force-publish action.
+            if ReviewFlag.LYRICS_MISSING not in flags:
+                flags.append(ReviewFlag.LYRICS_MISSING)
+        else:
+            flags = [f for f in flags if f != ReviewFlag.LYRICS_MISSING]
         if approve:
             flags = [f for f in flags if f not in LYRIC_FLAGS]
         updates.update(
@@ -157,10 +164,10 @@ def save_review(db: Database, cmd: SaveReviewCommand, *, check=lambda: None):
         with db.conn:
             rev = db.fork(sid)
             if text is not None:
-                folder = db.workspace.review_dir / sid / str(rev)
-                folder.mkdir(parents=True, exist_ok=True)
-                path = folder / "manual.lrc"
-                path.write_bytes(text.encode("utf8"))
+                path = managed_child(db.workspace.review_dir, sid, str(rev), "manual.lrc")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("xb") as output:
+                    output.write(text.encode("utf8"))
                 db.put(
                     artifact(
                         sid,

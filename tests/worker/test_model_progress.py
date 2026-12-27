@@ -1,8 +1,11 @@
 from concurrent.futures import CancelledError
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 
+import numpy as np
 import pytest
+import soundfile as sf
 
 from songforge.adapters import catalog
 from songforge.adapters.models import ModelError
@@ -74,3 +77,21 @@ def test_offline_import_and_hash_mismatch_progress(worker, monkeypatch, tmp_path
     server._execute(None, server.control.submit(), cmd)
     assert [e.progress_pct for e in events[:-1]] == [0, 50, 95, 100]
     assert events[-1].models[0].verified_sha256
+
+
+def test_batch_reports_on_demand_model_transfer_before_verification_failure(
+    worker, tmp_path, monkeypatch
+):
+    server, events = worker
+    spec = replace(catalog.MEL, size_bytes=2 * 1024**2)
+    monkeypatch.setattr(catalog, "CATALOG", {spec.model_id: spec})
+    monkeypatch.setenv("SONGFORGE_OFFLINE_MODELS_DIR", str(tmp_path))
+    (tmp_path / spec.filename).write_bytes(b"x" * spec.size_bytes)
+    server.ws.ensure_directories()
+    sf.write(server.ws.input_dir / "sample.wav", np.zeros(8000), 8000)
+    stream = BytesIO((p.serialize_message(p.StartBatchCommand("batch")) + "\n").encode())
+    assert server.serve(stream) == 0
+    progress = [e for e in events if isinstance(e, p.ModelProgressEvent)]
+    assert [e.progress_pct for e in progress] == [0, 50, 95]
+    assert all(e.model_id == spec.model_id and e.request_id == "batch" for e in progress)
+    assert any(e.type == "error" and "SHA-256" in e.message_zh for e in events)

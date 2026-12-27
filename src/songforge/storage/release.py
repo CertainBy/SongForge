@@ -17,8 +17,9 @@ from songforge.domain.shengyu import (
     serialize_compact_reference,
     validate_song_suite,
 )
+from songforge.domain.workspace import is_link, managed_child
 from songforge.storage.db import Database, digest, verified
-from songforge.storage.reconcile import is_link, reconcile_batches, record_published_files
+from songforge.storage.reconcile import reconcile_batches, record_published_files
 
 PITCH_FLAGS = frozenset(f for f in ReviewFlag if f.name.startswith("PITCH_"))
 
@@ -289,35 +290,15 @@ def publish(db: Database, sid: str, *, force=False, check=lambda: None):
     old = None
     if old_row:
         old_batch_id = old_row["batch_id"]
-        old_batch_dir = _checked(ws.output_dir, old_batch_id)
-        if is_link(old_batch_dir):
+        if old_batch_id in audit.abnormal_reasons:
             raise ReleaseError(
-                f"已发布批次 {old_batch_id} 为链接，已保留原样并拒绝覆盖或移动"
+                f"所属批次 {old_batch_id} 异常，请先排查缺失或外部修改。"
+                + audit.abnormal_reasons[old_batch_id]
             )
-        if old_batch_dir.exists() and not old_batch_dir.is_dir():
-            raise ReleaseError(
-                f"已发布批次 {old_batch_id} 不是有效目录，已保留原样并拒绝覆盖或移动"
-            )
-        old_candidate = _checked(ws.output_dir, str(Path(old_batch_id) / old_row["stem"]))
-        if is_link(old_candidate):
-            raise ReleaseError("已发布目录有外部修改，已保留原文件")
-        if old_candidate.exists():
-            if not old_candidate.is_dir():
-                raise ReleaseError("已发布目录有外部修改，已保留原文件")
-            try:
-                old_hashes = _hashes(old_candidate)
-            except (ReleaseError, OSError) as exc:
-                raise ReleaseError("已发布目录有外部修改，已保留原文件") from exc
-            if old_hashes != json.loads(old_row["hashes"]):
-                raise ReleaseError("已发布目录有外部修改，已保留原文件")
-            if old_batch_id in audit.blocked_batches:
-                raise ReleaseError(
-                    f"所属批次 {old_batch_id} 存在异常，已保留原样且不能覆盖或移动其中内容"
-                )
-            old = old_candidate
+        old = _checked(ws.output_dir, str(Path(old_batch_id) / old_row["stem"]))
 
     rid = uuid4().hex
-    stage = ws.work_dir / rid
+    stage = managed_child(ws.work_dir, rid)
     stage.mkdir()
     created_batch_dir = False
     target_batch_dir: Path | None = None
@@ -344,9 +325,20 @@ def publish(db: Database, sid: str, *, force=False, check=lambda: None):
             raise ReleaseError("发布目标被占用")
         created_batch_dir = not target_batch_dir.exists()
         target_batch_dir.mkdir(parents=True, exist_ok=True)
-        archive = ws.archive_dir / f"{sid}_rev{s.published_revision or 0}_{time.time_ns()}"
+        archive = managed_child(
+            ws.archive_dir, f"{sid}_rev{s.published_revision or 0}_{time.time_ns()}"
+        )
         original = db.artifacts(sid)[R.ORIGINAL].sha256
         check()
+        # A pause or a slow decode can leave time for a user to edit the old suite.
+        if old:
+            try:
+                intact = _hashes(old) == json.loads(old_row["hashes"])
+            except (ReleaseError, OSError):
+                intact = False
+            if not intact:
+                reconcile_batches(db)
+                raise ReleaseError("已发布目录有外部修改，已保留原文件")
         if old == target and hashes == json.loads(old_row["hashes"]):
             _commit(
                 db,
@@ -410,7 +402,7 @@ def publish(db: Database, sid: str, *, force=False, check=lambda: None):
 
 
 def delete_song(db: Database, sid: str) -> str:
-    """Remove an unpublished song record and its internal staging folders.
+    """Remove an unpublished failed record and its internal staging folders.
 
     Never modifies or deletes original input files or published suites in ``Output/``.
     """
@@ -434,6 +426,9 @@ def delete_song(db: Database, sid: str) -> str:
         or has_prepared
     ):
         raise ReleaseError("已发布的歌曲记录无法直接删除，请修复后重试或保留记录")
+    # The request may have waited behind a retry or a manual save in the Worker queue.
+    if not summary.can_delete_failed_record:
+        raise ReleaseError("只能删除未发布且没有人工修订的失败记录")
     with db.conn:
         db.conn.execute("DELETE FROM tasks WHERE song_id=?", (sid,))
         db.conn.execute("DELETE FROM artifacts WHERE song_id=?", (sid,))

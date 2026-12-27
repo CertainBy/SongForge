@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+from dataclasses import replace
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -112,6 +113,36 @@ def test_main_window_renders_contract_fixture_and_emits_start_command(tmp_path: 
     window.close()
 
 
+def test_queue_updates_preserve_unrelated_rows_and_render_filtered_progress(tmp_path):
+    _get_app()
+    window = MainWindow(PortableWorkspace(tmp_path))
+    first = SongSummary(
+        "one", "Hidden", "", "Hidden", "one.wav", "a", SongDraftStatus.PENDING
+    )
+    second = replace(first, song_id="two", display_name="Visible A", title="Visible A")
+    third = replace(second, song_id="three", display_name="Visible B", title="Visible B")
+    try:
+        window.apply_event(SnapshotEvent((first, second), (), active_task_id="t"))
+        window.search_input.setText("Visible")
+        actions = window.table.cellWidget(0, 5)
+        window.apply_event(SongUpdatedEvent(third))
+        assert window.table.cellWidget(0, 5) is actions
+        assert window.table.rowCount() == 2
+        window.apply_event(TaskProgressEvent("t", "three", "separation", 35, "正在分离"))
+        assert window.table.item(1, 4).text() == "处理中 35%"
+        assert "正在分离" in window.table.item(1, 0).data(SUBTITLE_ROLE)
+        assert window.table.cellWidget(0, 5) is actions
+        window.apply_event(
+            SongUpdatedEvent(replace(second, draft_status=SongDraftStatus.PUBLISHED))
+        )
+        assert window.table.rowCount() == 1
+        assert window.table.item(0, 0).text() == "Visible B"
+        window.apply_event(SongUpdatedEvent(replace(first, display_name="Visible First")))
+        assert [window.table.item(i, 0).text() for i in range(2)] == ["Visible First", "Visible B"]
+    finally:
+        window.close()
+
+
 def test_history_reprocess_only_starts_the_confirmed_available_song(tmp_path, monkeypatch):
     _get_app()
     commands = []
@@ -144,6 +175,54 @@ def test_history_reprocess_only_starts_the_confirmed_available_song(tmp_path, mo
     assert commands[0].song_ids == ["song"]
     hist.close()
     window.close()
+
+
+def test_history_keeps_previous_release_during_review_and_after_failed_retry(tmp_path):
+    _get_app()
+    window = MainWindow(PortableWorkspace(tmp_path))
+    draft = SongSummary(
+        "old", "Artist - Song", "Artist", "Song", "demo.wav", "sha", SongDraftStatus.REVIEW,
+        published_revision=1, published_batch_id="B0001", manual_draft=True,
+    )
+    window.apply_event(SnapshotEvent((draft,), ()))
+    history = window.create_history_dialog()
+    try:
+        assert window.lbl_kpi_queue.text() == window.lbl_kpi_done.text() == "1"
+        assert history.combo_batch.findData("B0001") >= 0
+        assert history.table.rowCount() == 1
+        assert "重新处理" not in _action_button_texts(history.table, 0, 2)
+        failed = replace(
+            draft, draft_status=SongDraftStatus.FAILED, manual_draft=False, hard_errors=("失败",)
+        )
+        window.apply_event(SongUpdatedEvent(failed))
+        assert window.lbl_kpi_failed.text() == window.lbl_kpi_done.text() == "1"
+        assert history.table.rowCount() == 1
+        assert "B0001" in history.table.item(0, 1).text()
+    finally:
+        history.close()
+        window.close()
+
+
+def test_missing_song_folder_reports_the_exact_path_without_opening_parent(tmp_path, monkeypatch):
+    _get_app()
+    ws = PortableWorkspace(tmp_path)
+    ws.batch_dir("B0001").mkdir(parents=True)
+    opened = []
+    monkeypatch.setattr(os, "startfile", opened.append, raising=False)
+    window = MainWindow(ws)
+    song = SongSummary(
+        "missing", "Song", "", "Song", "demo.wav", "sha", SongDraftStatus.PUBLISHED,
+        published_revision=1, published_batch_id="B0001",
+    )
+    window.apply_event(SnapshotEvent((song,), ()))
+    history = window.create_history_dialog()
+    try:
+        history.table.cellDoubleClicked.emit(0, 0)
+        assert not opened
+        assert "不存在" in history.lbl_notice.text() and "missing" in history.lbl_notice.text()
+    finally:
+        history.close()
+        window.close()
 
 
 def test_main_window_routes_review_detail_saved_error_and_audition_events(tmp_path: Path) -> None:
@@ -595,6 +674,24 @@ def test_main_window_empty_state_kpi_filter_search_and_history_archive(tmp_path:
     assert hist.table.rowCount() == 2
     hist.close()
     window.close()
+
+
+def test_background_model_progress_preserves_the_song_progress(tmp_path):
+    _get_app()
+    window = MainWindow(PortableWorkspace(tmp_path))
+    song = SongSummary("id", "Song", "", "Song", "demo.wav", "sha", SongDraftStatus.PENDING)
+    try:
+        window.apply_event(SnapshotEvent((song,), (), active_task_id="task"))
+        window.apply_event(TaskProgressEvent("task", "id", "pitch", 80, "正在提取音高"))
+        window.apply_event(ModelProgressEvent("batch", "swift-f0-0.3.0", 25, "准备模型 25%"))
+        assert window.progress_bar.value() == 80
+        assert window.lbl_status.text() == "正在提取音高"
+        assert "25%" in window.lbl_model_progress.text()
+        assert not window.lbl_model_progress.isHidden()
+        window.apply_event(ModelStatusEvent(()))
+        assert window.lbl_model_progress.isHidden()
+    finally:
+        window.close()
 
 
 def test_model_progress_event_and_persistent_batch_warnings(tmp_path: Path) -> None:

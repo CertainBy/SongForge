@@ -17,19 +17,12 @@ from weakref import WeakKeyDictionary
 
 from songforge.domain import shengyu
 from songforge.domain.batching import BatchSlot, format_batch_id
+from songforge.domain.workspace import is_link
 from songforge.storage.db import Database, digest
+from songforge.storage.file_info import FileFingerprint, file_fingerprint
 
 _BATCH_NAME_RE = re.compile(r"[Bb]([0-9]+)")
 _CANONICAL_BATCH_RE = re.compile(r"B[0-9]{4,}")
-
-
-@dataclass(frozen=True, slots=True)
-class _StatFingerprint:
-    size: int
-    mtime_ns: int
-    ctime_ns: int
-    ino: int
-    dev: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,25 +36,16 @@ class BatchReconciliation:
     output_root_error: str | None = None
 
 
-_FILE_HASH_CACHES: WeakKeyDictionary[Database, dict[str, tuple[_StatFingerprint, str]]] = (
+_FILE_HASH_CACHES: WeakKeyDictionary[Database, dict[str, tuple[FileFingerprint, str]]] = (
     WeakKeyDictionary()
 )
-
-
-def is_link(path: Path) -> bool:
-    """Return True for symlinks or Windows directory junctions without following them."""
-    return path.is_symlink() or path.is_junction()
 
 
 def _cache_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-def _fingerprint(st: os.stat_result) -> _StatFingerprint:
-    return _StatFingerprint(st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev)
-
-
-def _cache_for(db: Database) -> dict[str, tuple[_StatFingerprint, str]]:
+def _cache_for(db: Database) -> dict[str, tuple[FileFingerprint, str]]:
     cache = _FILE_HASH_CACHES.get(db)
     if cache is None:
         cache = {}
@@ -71,16 +55,16 @@ def _cache_for(db: Database) -> dict[str, tuple[_StatFingerprint, str]]:
 
 def _cached_digest(
     path: Path,
-    st: os.stat_result,
-    cache: dict[str, tuple[_StatFingerprint, str]],
+    fp: FileFingerprint,
+    cache: dict[str, tuple[FileFingerprint, str]],
 ) -> tuple[str, str]:
     key = _cache_key(path)
-    fp = _fingerprint(st)
     cached = cache.get(key)
     if cached is not None and cached[0] == fp:
         return key, cached[1]
     sha = digest(path)
-    cache[key] = (fp, sha)
+    if fp.cacheable:
+        cache[key] = (fp, sha)
     return key, sha
 
 
@@ -92,10 +76,11 @@ def record_published_files(db: Database, folder: Path, hashes: dict[str, str]) -
         try:
             if is_link(path):
                 continue
-            st = path.lstat()
+            fp = file_fingerprint(path)
         except OSError:
             continue
-        cache[_cache_key(path)] = (_fingerprint(st), sha)
+        if fp.cacheable:
+            cache[_cache_key(path)] = (fp, sha)
 
 
 def _batch_sort_key(batch_id: str) -> tuple[int, int, str]:
@@ -109,7 +94,7 @@ def _verify_known_batch(
     batch_id: str,
     batch_dir: Path,
     expected_rows: dict[str, sqlite3.Row],
-    cache: dict[str, tuple[_StatFingerprint, str]],
+    cache: dict[str, tuple[FileFingerprint, str]],
     seen_keys: set[str],
 ) -> tuple[BatchSlot | None, str | None]:
     try:
@@ -147,7 +132,8 @@ def _verify_known_batch(
             return None, f"批次 {batch_id} 数据库指纹记录无效，已跳过并原样保留"
 
         try:
-            items = sorted(song_dir.iterdir(), key=lambda p: p.name.casefold())
+            with os.scandir(song_dir) as entries:
+                items = list(entries)
         except OSError:
             return None, f"批次 {batch_id} 曲目目录无法读取，已跳过并原样保留"
 
@@ -155,9 +141,9 @@ def _verify_known_batch(
         for item in items:
             if is_link(item):
                 return None, f"批次 {batch_id} 包含符号链接或目录联接，已跳过并原样保留"
-            if not item.is_file():
+            if not item.is_file(follow_symlinks=False):
                 return None, f"批次 {batch_id} 包含未受管理的目录或文件，已跳过并原样保留"
-            file_map[item.name] = item
+            file_map[item.name] = Path(item.path)
 
         if set(file_map) != set(expected_hashes):
             return None, f"批次 {batch_id} 内容与数据库记录不一致，已跳过并原样保留"
@@ -165,12 +151,14 @@ def _verify_known_batch(
         song_bytes = 0
         for name, item in file_map.items():
             try:
-                st = item.lstat()
-                key, actual_sha = _cached_digest(item, st, cache)
+                fp = file_fingerprint(item)
+                if fp.links > 1:
+                    return None, f"批次 {batch_id} 包含硬链接，已跳过并原样保留"
+                key, actual_sha = _cached_digest(item, fp, cache)
             except OSError:
                 return None, f"批次 {batch_id} 音频或配套文件无法读取，已跳过并原样保留"
             batch_keys.add(key)
-            song_bytes += st.st_size
+            song_bytes += fp.size
             if actual_sha != expected_hashes[name]:
                 return None, f"批次 {batch_id} 内容与数据库记录不一致，已跳过并原样保留"
 

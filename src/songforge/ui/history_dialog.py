@@ -332,6 +332,8 @@ class HistoryDialog(QDialog):
         self._refresh_table()
 
     def _song_subtitle(self, song: SongSummary) -> tuple[str, str]:
+        if song.hard_errors:
+            return "重跑失败，保留上次发布版本", "warning"
         if song.review_flags:
             reason = format_review_summary(song.review_flags)
             extra = " · 有校对草稿" if song.manual_draft else ""
@@ -465,12 +467,13 @@ class HistoryDialog(QDialog):
             self._open_song_folder(self._visible_songs[row])
 
     def _open_song_folder(self, song: SongSummary) -> None:
-        if song.published_batch_id:
-            target = self._workspace.batch_dir(song.published_batch_id) / song.song_id
-            if not target.exists():
-                target = self._workspace.batch_dir(song.published_batch_id)
-        else:
-            target = self._workspace.output_dir
+        if not song.published_batch_id:
+            self.set_notice("找不到这首歌的发布批次，请刷新扫描")
+            return
+        target = self._workspace.batch_dir(song.published_batch_id) / song.song_id
+        if not target.is_dir():
+            self.set_notice(f"歌曲目录不存在：{target}")
+            return
         self._open_folder(target)
 
     def _open_folder(self, target: Path) -> None:

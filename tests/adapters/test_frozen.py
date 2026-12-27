@@ -2,12 +2,41 @@
 
 import os
 import runpy
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from songforge.adapters import _whisper_child, asr, ffmpeg, gpu
+
+
+@pytest.mark.parametrize("folder", ["Input", "Vocals", "Output", "Config", "Review", "Models"])
+def test_rebuilding_portable_never_cleans_user_data(tmp_path, monkeypatch, folder):
+    builder = Path(__file__).resolve().parents[2] / "packaging" / "build_portable.py"
+    package = runpy.run_path(str(builder))["build_portable"]
+    data = tmp_path / "SongForge" / folder / "sentinel"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"keep")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("ran PyInstaller"))
+    with pytest.raises(RuntimeError, match=folder):
+        package(output_dir=tmp_path)
+    assert data.read_bytes() == b"keep"
+
+
+def test_unverified_ffmpeg_archive_is_rejected_before_extraction(tmp_path, monkeypatch):
+    builder = Path(__file__).resolve().parents[2] / "packaging" / "build_portable.py"
+    install = runpy.run_path(str(builder))["install_lgpl_ffmpeg"]
+    archive = tmp_path / "ffmpeg.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("ffmpeg/bin/ffmpeg.exe", b"wrong")
+        zf.writestr("ffmpeg/bin/ffprobe.exe", b"wrong")
+        zf.writestr("ffmpeg/LICENSE.txt", b"wrong")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: pytest.fail("ran unverified exe"))
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        install(archive, tmp_path / "bin")
+    assert not (tmp_path / "bin" / "ffmpeg.exe").exists()
 
 
 def test_portable_distribution_rejects_model_cache_and_bundled_voc_ft(tmp_path):

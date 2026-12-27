@@ -25,6 +25,23 @@ def test_missing_device_falls_back_without_using_integrated():
     assert dev.ort_providers() == ["CPUExecutionProvider"]
 
 
+@pytest.mark.parametrize("backend", ["directml", "vulkan"])
+def test_exact_adapter_or_identifier_wins_and_ambiguous_prefix_falls_back(backend):
+    xt = Device(backend, 0, "AMD Radeon RX 9070 XT", "1002:7550")
+    base = Device(backend, 1, "AMD Radeon RX 9070", "1002:7551")
+    cards = [xt, base]
+    assert select_device(backend, preferred=" AMD RADEON RX 9070 ", devices=cards) == base
+    assert select_device(backend, preferred="1002:7550", devices=cards) == xt
+    assert select_device(backend, preferred="RX 9070", devices=cards).backend == "cpu"
+
+
+def test_repeated_backend_entries_for_one_model_remain_selectable():
+    name = "AMD Radeon RX 9070 XT"
+    cards = [Device("directml", 3, name, "third"), Device("directml", 0, name, "primary")]
+    assert select_device("directml", preferred=name, devices=cards).index == 0
+    assert select_device("directml", preferred="third", devices=cards).index == 3
+
+
 def test_auto_selects_any_vendor_discrete_gpu_and_explicit_override_works():
     devices = [
         Device("directml", 0, "Intel(R) UHD Graphics 770", dedicated_bytes=128 * 1024**2),

@@ -1,5 +1,4 @@
 import os
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +11,7 @@ from songforge.domain.models import ArtifactRole as R
 from songforge.domain.models import AudioProbeInfo, ReviewFlag
 from songforge.domain.protocol import SaveReviewCommand, WorkerSettings
 from songforge.domain.workspace import PortableWorkspace
-from songforge.pipeline.review import save_review
+from songforge.pipeline.review import detail, save_review
 from songforge.pipeline.runner import artifact
 from songforge.pipeline.scanner import scan_inputs
 from songforge.storage import reconcile, release, settings
@@ -50,18 +49,6 @@ def _add_ready_song(
             review_flags=review_flags,
         )
     return sid
-
-
-def _make_dir_link(link_path: Path, target_dir: Path) -> bool:
-    if os.name == "nt":
-        proc = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)],
-            capture_output=True,
-            check=False,
-        )
-        return proc.returncode == 0
-    link_path.symlink_to(target_dir, target_is_directory=True)
-    return True
 
 
 @pytest.fixture
@@ -121,6 +108,36 @@ def test_publish_archive_and_prevent_overwriting_external_edits(draft):
         release.publish(db, sid, force=True)
     assert current.read_bytes() == b"USER EDIT"
     assert db.batch_warnings and any("B0001" in w for w in db.batch_warnings)
+
+
+def test_missing_suite_keeps_its_batch_and_blocks_republication(draft):
+    db, sid, target = draft
+    release.publish(db, sid)
+    backup = db.workspace.root / "missing-suite"
+    target.rename(backup)
+    with pytest.raises(release.ReleaseError, match="B0001"):
+        release.publish(db, sid, force=True)
+    assert db.song(sid).summary.published_batch_id == "B0001"
+    assert not db.batches() and db.batch_warnings
+    assert not db.workspace.batch_dir("B0002").exists()
+    backup.rename(target)
+    reconcile.reconcile_batches(db)
+    assert db.batches()[0].song_ids == (sid,)
+    assert not db.batch_warnings
+
+
+def test_equal_size_change_with_restored_mtime_blocks_batch(draft):
+    db, sid, target = draft
+    release.publish(db, sid)
+    lyrics = next(target.glob("*.lrc"))
+    before = lyrics.stat()
+    lyrics.write_bytes(b"[00:00.00]other")
+    os.utime(lyrics, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert lyrics.stat().st_size == before.st_size
+    reconcile.reconcile_batches(db)
+    assert not db.batches()
+    assert any("B0001" in message for message in db.batch_warnings)
+    assert lyrics.read_bytes() == b"[00:00.00]other"
 
 
 def test_failed_directory_swap_restores_old(draft, monkeypatch):
@@ -359,7 +376,7 @@ def test_abnormal_batches_skipped_preserved_and_warnings_clear_when_resolved(
         db.close()
 
 
-def test_reconcile_never_follows_links_and_skips_linked_batches(tmp_path):
+def test_reconcile_never_follows_links_and_skips_linked_batches(tmp_path, directory_link):
     ws = PortableWorkspace(tmp_path)
     db = Database(ws, probe_audio=ffmpeg.probe_audio)
     try:
@@ -369,8 +386,7 @@ def test_reconcile_never_follows_links_and_skips_linked_batches(tmp_path):
         sentinel.write_text("do-not-touch", encoding="utf8")
 
         b1 = ws.batch_dir("B0001")
-        if not _make_dir_link(b1, external):
-            pytest.skip("Directory links unavailable in this environment")
+        directory_link(b1, external)
 
         release.reconcile_startup(db)
         assert any("B0001" in msg and "链接" in msg for msg in db.batch_warnings)
@@ -384,7 +400,7 @@ def test_reconcile_never_follows_links_and_skips_linked_batches(tmp_path):
 
         # A link placed inside a healthy batch also blocks that batch without following it
         inner_link = ws.batch_dir("B0002") / "linked_song"
-        assert _make_dir_link(inner_link, external)
+        directory_link(inner_link, external)
         sid2 = _add_ready_song(db, "after - innerlink", fill=0.25)
         release.publish(db, sid2)
         assert db.song(sid2).summary.published_batch_id == "B0003"
@@ -408,6 +424,44 @@ def test_db_size_mismatch_marks_batch_abnormal_and_skips_it(tmp_path):
         assert any("B0001" in msg and "体积" in msg for msg in db.batch_warnings)
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("lyrics", ["", "还没有时间轴", "[09:00.00]超出时长"])
+def test_unfinished_lyrics_can_be_saved_but_never_forced_out(draft, lyrics):
+    db, sid, target = draft
+    saved = save_review(db, SaveReviewCommand("s", sid, lyrics, "omit", title="Edited"))
+    assert saved.manual_draft and saved.title == "Edited" and saved.draft_pitch_action == "omit"
+    assert ReviewFlag.LYRICS_MISSING in saved.review_flags
+    assert detail(db, sid, "read").lyrics_text == lyrics
+    with pytest.raises(release.ReleaseError):
+        release.publish(db, sid, force=True)
+    assert not target.exists()
+    repaired = save_review(db, SaveReviewCommand("p", sid, "[00:00.00]fixed", "omit", True))
+    assert not repaired.manual_draft and not repaired.review_flags
+    assert next(target.glob("*.lrc")).read_bytes() == b"[00:00.00]fixed"
+
+
+def test_stale_delete_request_preserves_manual_draft(draft):
+    db, sid, _ = draft
+    saved = save_review(db, SaveReviewCommand("save", sid, "[00:00.01]edited", "omit"))
+    lyrics = Path(db.artifacts(sid)[R.LYRICS].path)
+    with pytest.raises(release.ReleaseError, match="失败记录"):
+        release.delete_song(db, sid)
+    assert db.song(sid).summary == saved
+    assert lyrics.read_bytes() == b"[00:00.01]edited"
+
+
+def test_manual_save_never_writes_through_a_revision_link(draft, directory_link):
+    db, sid, _ = draft
+    ws = db.workspace
+    local = ws.input_dir / "manual.lrc"
+    local.write_bytes(b"[00:00.00]read-only")
+    directory_link(ws.review_dir / sid / "2", ws.input_dir)
+    before = db.song(sid)
+    with pytest.raises(ValueError, match="链接|联接"):
+        save_review(db, SaveReviewCommand("save", sid, "[00:00.01]edited"))
+    assert local.read_bytes() == b"[00:00.00]read-only"
+    assert db.song(sid) == before
 
 
 def test_delete_song_removes_unpublished_failed_record_and_protects_published(tmp_path):

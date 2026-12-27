@@ -124,6 +124,10 @@ def test_batch_isolates_scan_and_processing_failures_across_restart(
         ),
     )
     assert not [e for e in events if e.type == "error" and e.code != "processing_failed"]
+    # No warning changes here. A single running snapshot plus per-task events is sufficient.
+    assert len([e for e in events if e.type == "snapshot" and e.active_task_id]) == 1
+    assert {e.song_id for e in events if e.type == "task_progress"} == set(ids)
+    assert events[-1].active_task_id is None
     scan = next(e for e in events if e.type == "snapshot" and e.songs)
     assert {s.song_id for s in scan.songs if s.draft_status == "failed"} == set(failed)
     records = {s.song_id: s for s in events[-1].songs}
@@ -168,6 +172,30 @@ def test_scan_collision_dedup_exclusion(sample, tmp_path):
     assert {s.song_id for s in songs} == {s.song_id for s in db.songs()}
     assert db.songs()[1].display_name.endswith("(v2)")
     assert db.song(sid).lrc_hash == digest(src.with_suffix(".lrc"))
+
+
+@pytest.mark.parametrize("name", ["original.wav", "lyrics.lrc", "pitch.reference.json"])
+def test_processing_refuses_to_overwrite_existing_revision_files(sample, name):
+    db, sid, _, _ = sample
+    folder = db.workspace.review_dir / sid / "1"
+    folder.mkdir(parents=True)
+    target = folder / name
+    sentinel = db.workspace.input_dir / "sentinel.lrc"
+    sentinel.write_bytes(b"[00:00.00]untouched")
+    target.hardlink_to(sentinel)
+    with pytest.raises(FileExistsError):
+        Runner(db, CONFIG).run(sid)
+    assert sentinel.read_bytes() == b"[00:00.00]untouched"
+    assert not db.batches()
+
+
+def test_vocal_folder_cannot_redirect_into_output(sample, directory_link):
+    db, sid, _, _ = sample
+    ws = db.workspace
+    directory_link(ws.vocals_dir / sid, ws.output_dir)
+    with pytest.raises(ValueError, match="链接|联接"):
+        Runner(db, CONFIG).run(sid)
+    assert not list(ws.output_dir.iterdir())
 
 
 def test_cache_and_changed_lyrics_protect_input(sample):

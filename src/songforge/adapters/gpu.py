@@ -87,6 +87,10 @@ def list_selectable_gpus(
     )
 
 
+def _best_device(cards: list[Device]) -> Device:
+    return max(cards, key=lambda card: (card.dedicated_bytes or 0, -(card.index or 0)))
+
+
 def select_device(
     backend: Backend,
     *,
@@ -104,15 +108,22 @@ def select_device(
     ]
     wanted = preferred.strip()
     if wanted:
-        for card in choices:
-            if wanted.casefold() in card.name.casefold():
-                return card
+        key = wanted.casefold()
+        exact = [
+            card for card in choices
+            if key in (card.name.strip().casefold(), card.identifier.casefold())
+        ]
+        matches = exact or [card for card in choices if key in card.name.casefold()]
+        # The same adapter name can occur more than once in DXGI and Vulkan.
+        if len({card.name.strip().casefold() for card in matches}) == 1:
+            return _best_device(matches)
+        if matches:
+            return Device("cpu", None, "CPU", reason=f"{backend} 中有多张显卡匹配 {wanted}")
         return Device("cpu", None, "CPU", reason=f"未在 {backend} 中找到指定显卡 {wanted}")
 
     discrete = [card for card in choices if is_discrete_gpu(card)]
     if discrete:
-        best = max(discrete, key=lambda c: (c.dedicated_bytes or 0, -(c.index or 0)))
-        return best
+        return _best_device(discrete)
     return Device("cpu", None, "CPU", reason=f"未检测到可用独立显卡（{backend}），已使用 CPU")
 
 

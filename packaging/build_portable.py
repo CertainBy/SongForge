@@ -11,10 +11,12 @@ Produces ``dist/SongForge/`` containing:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.metadata
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -22,15 +24,23 @@ import httpx
 
 from songforge.adapters.catalog import MDX
 from songforge.adapters.models import verify_model
-from songforge.domain.workspace import PortableWorkspace
+from songforge.domain.workspace import PortableWorkspace, is_link
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "packaging" / "songforge.spec"
 PACKAGING_LICENSES = ROOT / "packaging" / "licenses"
+FFMPEG_FILENAME = "ffmpeg-n8.1.4-43-gfc652537fd-win64-lgpl-8.1.zip"
 FFMPEG_LGPL_URL = (
-    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
-    "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"
+    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
+    f"autobuild-2026-12-22-12-44/{FFMPEG_FILENAME}"
 )
+FFMPEG_CACHE = ROOT / "build" / "downloads" / FFMPEG_FILENAME
+# The original v0.1.0 cache has a different top-level ZIP directory.
+# ffmpeg.exe, ffprobe.exe and LICENSE.txt are byte-identical in both archives.
+FFMPEG_ARCHIVE_HASHES = frozenset({
+    "e4abfdfd628137c9ac3fd34b828883e781ad25483ede5aa63139de30a0d9b9a4",
+    "9be27c74d6418de09cd89cd728aabe0232867310d30d6211897a5ce5d48e889e",
+})
 BUNDLED_PYTHON_PACKAGES = (
     "anyio",
     "certifi",
@@ -154,23 +164,36 @@ def install_third_party_licenses(bundle_dir: Path) -> None:
             copied += 1
 
 
+def _verified_archive(path: Path) -> bool:
+    with path.open("rb") as archive:
+        return hashlib.file_digest(archive, "sha256").hexdigest() in FFMPEG_ARCHIVE_HASHES
+
+
 def _download_ffmpeg_lgpl(cache_zip: Path, *, proxy: str | None = None) -> Path:
     cache_zip.parent.mkdir(parents=True, exist_ok=True)
-    if cache_zip.is_file() and cache_zip.stat().st_size > 50_000_000:
-        return cache_zip
-    part = cache_zip.with_suffix(".zip.part")
+    legacy = cache_zip.with_name("ffmpeg-n8.1-latest-win64-lgpl-8.1.zip")
+    for candidate in (cache_zip, legacy):
+        if candidate.is_file() and _verified_archive(candidate):
+            return candidate
     print(f"[packaging] Downloading BtbN static LGPL FFmpeg 8.1 -> {cache_zip}", flush=True)
-    with httpx.Client(timeout=60, follow_redirects=True, proxy=proxy, trust_env=False) as client:
-        with client.stream("GET", FFMPEG_LGPL_URL) as resp:
+    with tempfile.TemporaryDirectory(dir=cache_zip.parent) as tmp:
+        part = Path(tmp) / "ffmpeg.zip"
+        with httpx.stream(
+            "GET", FFMPEG_LGPL_URL, timeout=60, follow_redirects=True, proxy=proxy, trust_env=False
+        ) as resp:
             resp.raise_for_status()
-            with part.open("wb") as out:
+            with part.open("xb") as out:
                 for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
                     out.write(chunk)
-    part.replace(cache_zip)
+        if not _verified_archive(part):
+            raise RuntimeError("下载的 FFmpeg 压缩包 SHA-256 校验失败")
+        part.replace(cache_zip)
     return cache_zip
 
 
 def install_lgpl_ffmpeg(zip_path: Path, target_bin: Path) -> None:
+    if not _verified_archive(zip_path):
+        raise RuntimeError("FFmpeg 压缩包 SHA-256 校验失败，请使用指定版本")
     target_bin.mkdir(parents=True, exist_ok=True)
     wanted = {"ffmpeg.exe", "ffprobe.exe", "LICENSE.txt"}
     extracted: set[str] = set()
@@ -211,6 +234,24 @@ def install_lgpl_ffmpeg(zip_path: Path, target_bin: Path) -> None:
     print(f"[packaging] Verified LGPL static FFmpeg:\n{ver.splitlines()[0]}", flush=True)
 
 
+def _check_destination(bundle_dir: Path) -> None:
+    """PyInstaller --noconfirm removes the whole existing COLLECT directory."""
+    if is_link(bundle_dir):
+        raise RuntimeError("便携包目标为链接或目录联接，请用 --dist 指定新目录")
+    if not bundle_dir.exists():
+        return
+    workspace = PortableWorkspace(bundle_dir)
+    for folder in workspace.all_directories():
+        if is_link(folder) or (
+            folder != workspace.runtime_dir
+            and folder.exists()
+            and (not folder.is_dir() or any(folder.iterdir()))
+        ):
+            raise RuntimeError(f"目标 {folder.name}/ 含用户数据或链接，请用 --dist 指定新目录")
+    if any(bundle_dir.iterdir()) and not (bundle_dir / "SongForge.exe").is_file():
+        raise RuntimeError("目标目录非空且无法识别为旧便携包，请用 --dist 指定新目录")
+
+
 def build_portable(
     *,
     output_dir: Path,
@@ -220,6 +261,7 @@ def build_portable(
 ) -> Path:
     dist_root = output_dir.resolve()
     bundle_dir = dist_root / "SongForge"
+    _check_destination(bundle_dir)
 
     if not skip_pyinstaller:
         cmd = [
@@ -258,10 +300,7 @@ def build_portable(
     archive = (
         ffmpeg_zip.resolve()
         if ffmpeg_zip is not None
-        else _download_ffmpeg_lgpl(
-            ROOT / "build" / "downloads" / "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip",
-            proxy=proxy,
-        )
+        else _download_ffmpeg_lgpl(FFMPEG_CACHE, proxy=proxy)
     )
     install_lgpl_ffmpeg(archive, bundle_dir / "Runtime" / "ffmpeg" / "bin")
 
@@ -293,10 +332,7 @@ def main() -> int:
     parser.add_argument("--download-ffmpeg-only", action="store_true")
     args = parser.parse_args()
     if args.download_ffmpeg_only:
-        path = _download_ffmpeg_lgpl(
-            ROOT / "build" / "downloads" / "ffmpeg-n8.1-latest-win64-lgpl-8.1.zip",
-            proxy=args.proxy,
-        )
+        path = _download_ffmpeg_lgpl(FFMPEG_CACHE, proxy=args.proxy)
         print(f"[packaging] Cached LGPL FFmpeg zip: {path} ({path.stat().st_size} B)")
         return 0
     build_portable(
