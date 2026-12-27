@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "songforge"
-version = "0.1.0"
+version = "0.1.1"
 description = "Windows 本地练歌素材处理工具，可生成伴奏、纯人声、同步歌词与旋律参考，适配声屿导入也可独立使用"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
